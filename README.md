@@ -60,6 +60,22 @@ Below table describes the triggers and the environment where this tool is deploy
 
 Github workflow builds a docker image and pushes it to Google Artifact Registry (repo-path) is listed in the table above.
 
+## Configuration
+
+### paths-regex hacks
+
+`paths-regex` and `paths-regex-ignore` can bloat to huge regexes, which can make config file unreadable. To avoid this, you can split the regex into multiple lines as follow:
+
+```yaml
+paths-regex: "baz|\"
+  pick-me|\
+  pick-me-too"
+
+```
+Make sure to use `\` at the end of each line, except for the last one. The regex will be concatenated into a single line before being used.
+
+Make sure to also use double quotes around the regex, other forms of Yaml multi-line strings will convert newlines to spaces and break the regex.
+
 ## Local development
 
 ### One-time setup

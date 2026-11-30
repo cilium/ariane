@@ -23,6 +23,10 @@ workflows:
   bar.yaml:
     paths-regex: test
     paths-ignore-regex: baz # every `baz` file will be ignored even if it matches `test`
+  multiline.yaml:
+    paths-ignore-regex: "baz|\
+     ignore-me-too|\
+     ignore-me-three"
 
 feedback:
   verbose: true
