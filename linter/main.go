@@ -6,6 +6,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"path"
 	"regexp"
 
 	"gopkg.in/yaml.v3"
@@ -141,6 +142,16 @@ func validateConfig(cfg *config.ArianeConfig) []error {
 			if _, err := regexp.Compile(wfCfg.PathsIgnoreRegex); err != nil {
 				errs = append(errs, fmt.Errorf("workflow %q has invalid paths-ignore-regex %q: %v", workflow, wfCfg.PathsIgnoreRegex, err))
 			}
+		}
+		if len(wfCfg.PathsIgnore) > 0 {
+			for _, ignore := range wfCfg.PathsIgnore {
+				if _, err := path.Match(ignore, "test"); err != nil {
+					errs = append(errs, fmt.Errorf("workflow %q has invalid paths-ignore entry %q: %v", workflow, ignore, err))
+				}
+			}
+		}
+		if len(wfCfg.PathsIgnore) > 0 && wfCfg.PathsIgnoreRegex != "" {
+			errs = append(errs, fmt.Errorf("workflow %q has both paths-ignore and paths-ignore-regex defined, which is not allowed", workflow))
 		}
 	}
 

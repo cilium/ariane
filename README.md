@@ -70,11 +70,12 @@ Github workflow builds a docker image and pushes it to Google Artifact Registry 
 paths-regex: "baz|\"
   pick-me|\
   pick-me-too"
-
 ```
 Make sure to use `\` at the end of each line, except for the last one. The regex will be concatenated into a single line before being used.
 
 Make sure to also use double quotes around the regex, other forms of Yaml multi-line strings will convert newlines to spaces and break the regex.
+
+We also support a new `paths-ignore` list, which allows to specify paths to ignore using wildcards and inverted wildcards to pick out single paths/dirs from a parent dir. This is more readable than regexes and cannot be used in combination with `paths-ignore-regex`. See [example config](./example/ariane-config.yaml) for details.
 
 ## Local development
 

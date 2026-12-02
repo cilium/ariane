@@ -6,6 +6,7 @@ package config
 import (
 	"context"
 	"fmt"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -50,8 +51,9 @@ type TriggerConfig struct {
 }
 
 type WorkflowPathsRegexConfig struct {
-	PathsRegex       string `yaml:"paths-regex"`
-	PathsIgnoreRegex string `yaml:"paths-ignore-regex"`
+	PathsRegex       string   `yaml:"paths-regex"`
+	PathsIgnoreRegex string   `yaml:"paths-ignore-regex"`
+	PathsIgnore      []string `yaml:"paths-ignore,omitempty"`
 }
 
 type Stage struct {
@@ -194,12 +196,20 @@ func (config *ArianeConfig) ShouldRunWorkflow(ctx context.Context, workflow stri
 	var err error
 
 	if workflowConfig.PathsRegex != "" {
+		if len(workflowConfig.PathsIgnore) > 0 {
+			log.FromContext(ctx).Error().Msg("paths-ignore cannot be used with paths-regex")
+			return false
+		}
 		if re, err = regexp.Compile(`^` + workflowConfig.PathsRegex); err != nil {
 			log.FromContext(ctx).Err(err).Msgf("cannot compile regexp %q", workflowConfig.PathsRegex)
 			return false
 		}
 	}
 	if workflowConfig.PathsIgnoreRegex != "" {
+		if len(workflowConfig.PathsIgnore) > 0 {
+			log.FromContext(ctx).Error().Msg("paths-ignore cannot be used with paths-regex")
+			return false
+		}
 		if reIgnore, err = regexp.Compile(`^` + workflowConfig.PathsIgnoreRegex); err != nil {
 			log.FromContext(ctx).Err(err).Msgf("cannot compile regexp %q", workflowConfig.PathsIgnoreRegex)
 			return false
@@ -223,8 +233,14 @@ func (config *ArianeConfig) ShouldRunWorkflow(ctx context.Context, workflow stri
 		//	The workflow file has been updated
 		//	PathsRegex has a match
 		if filename == `.github/workflows/`+workflow || (re != nil && re.MatchString(filename)) {
-			// Flag any finding within PathsIgnoreRegex
-			if reIgnore != nil && reIgnore.MatchString(filename) {
+			// Flag any finding within PathsIgnoreRegex or paths-ignore list
+			ignoredPath, err := workflowConfig.ShouldIgnorePath(filename)
+			if err != nil {
+				log.FromContext(ctx).Err(err).Msgf("cannot match file %q against paths-ignore list, path is malformed", filename)
+				return false
+			}
+
+			if (reIgnore != nil && reIgnore.MatchString(filename)) || ignoredPath {
 				numberIgnoredFiles += 1
 			} else {
 				return true
@@ -237,8 +253,13 @@ func (config *ArianeConfig) ShouldRunWorkflow(ctx context.Context, workflow stri
 			continue
 		}
 
-		// Flag any finding within PathsIgnoreRegex
-		if reIgnore != nil && reIgnore.MatchString(filename) {
+		ignoredPath, err := workflowConfig.ShouldIgnorePath(filename)
+		if err != nil {
+			log.FromContext(ctx).Err(err).Msgf("cannot match file %q against paths-ignore list, path is malformed", filename)
+			return false
+		}
+		// Flag any finding within PathsIgnoreRegex or paths-ignore list
+		if (reIgnore != nil && reIgnore.MatchString(filename)) || ignoredPath {
 			numberIgnoredFiles += 1
 		}
 	}
@@ -246,8 +267,9 @@ func (config *ArianeConfig) ShouldRunWorkflow(ctx context.Context, workflow stri
 	// the workflow (e.g. foo.yaml) does not change
 	// PathsRegex exists (no match, or we would have returned immediately),
 	// PathIgnoreRegex does not exist
+	// PathIgnore is not set
 	// expectation: the workflow (e.g. foo.yaml) should not run
-	if re != nil && reIgnore == nil {
+	if re != nil && reIgnore == nil && len(workflowConfig.PathsIgnore) == 0 {
 		return false
 	}
 
@@ -366,4 +388,27 @@ func (config *ArianeConfig) IsDependencyOfRunnableWorkflow(ctx context.Context, 
 	}
 
 	return false
+}
+
+func (w WorkflowPathsRegexConfig) ShouldIgnorePath(filePath string) (ignored bool, err error) {
+	for _, ignore := range w.PathsIgnore {
+		if strings.HasPrefix(ignore, "!") {
+			// If the ignore pattern starts with "!", it means we want to un-ignore this path if it matches.
+			if ignored {
+				i, err := path.Match(ignore[1:], filePath)
+				ignored = !i
+				if err != nil {
+					return false, err
+				}
+			}
+		} else {
+			// we ignore the path if it was already ignored or if it matches the current ignore pattern
+			i, err := path.Match(ignore, filePath)
+			ignored = ignored || i
+			if err != nil {
+				return false, err
+			}
+		}
+	}
+	return ignored, nil
 }

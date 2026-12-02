@@ -27,6 +27,11 @@ workflows:
     paths-ignore-regex: "baz|\
      ignore-me-too|\
      ignore-me-three"
+  ignore-list.yaml: #these are matched using path.Match, so they can contain wildcards.
+    paths-ignore: #`!` negates the match which allows to ignore whole directories but keep some files.
+      - "trolo/*"
+      - "!trolo/keep-me"
+      - "bar*"
 
 feedback:
   verbose: true
