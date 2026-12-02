@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"path"
 	"testing"
 
 	"github.com/google/go-github/v92/github"
@@ -130,6 +131,86 @@ func Test_MatchTrigger(t *testing.T) {
 		assert.Equal(t, tt.expectedPhrase, phrase, "for comment: %q", tt.comment)
 		assert.Equal(t, tt.expectedSubmatch, submatch, "for comment: %q", tt.comment)
 		assert.Equal(t, arianeConfig.Triggers[tt.expectedPhrase], trigger, "for comment: %q", tt.comment)
+	}
+}
+
+func TestShouldIgnorePath(t *testing.T) {
+	cases := []struct {
+		name        string
+		patterns    []string
+		filePath    string
+		wantIgnored bool
+		wantErr     error
+	}{
+		{
+			name:     "no patterns",
+			filePath: "docs/guide.md",
+		},
+		{
+			name:        "matching glob",
+			patterns:    []string{"docs/*.md"},
+			filePath:    "docs/guide.md",
+			wantIgnored: true,
+		},
+		{
+			name:     "wildcard does not cross directories",
+			patterns: []string{"docs/*.md"},
+			filePath: "docs/setup/guide.md",
+		},
+		{
+			name:        "later nonmatching pattern preserves an ignore",
+			patterns:    []string{"docs/*.md", "*.txt"},
+			filePath:    "docs/guide.md",
+			wantIgnored: true,
+		},
+		{
+			name:     "matching negation restores a path",
+			patterns: []string{"docs/*.md", "!docs/guide.md"},
+			filePath: "docs/guide.md",
+		},
+		{
+			name:        "nonmatching negation preserves an ignore",
+			patterns:    []string{"docs/*.md", "!docs/guide.md"},
+			filePath:    "docs/reference.md",
+			wantIgnored: true,
+		},
+		{
+			name:     "negation alone leaves a path unignored",
+			patterns: []string{"!docs/guide.md"},
+			filePath: "docs/guide.md",
+		},
+		{
+			name:        "later matching pattern ignores a restored path again",
+			patterns:    []string{"docs/*.md", "!docs/*.md", "docs/guide.md"},
+			filePath:    "docs/guide.md",
+			wantIgnored: true,
+		},
+		{
+			name:     "invalid glob",
+			patterns: []string{"docs/*.md", "["},
+			filePath: "docs/guide.md",
+			wantErr:  path.ErrBadPattern,
+		},
+		{
+			name:     "invalid negated glob",
+			patterns: []string{"docs/*.md", "!["},
+			filePath: "docs/guide.md",
+			wantErr:  path.ErrBadPattern,
+		},
+	}
+
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			workflow := config.WorkflowPathsRegexConfig{PathsIgnore: tt.patterns}
+			ignored, err := workflow.ShouldIgnorePath(tt.filePath)
+
+			if tt.wantErr == nil {
+				assert.NoError(t, err)
+			} else {
+				assert.ErrorIs(t, err, tt.wantErr)
+			}
+			assert.Equal(t, tt.wantIgnored, ignored)
+		})
 	}
 }
 
@@ -360,6 +441,8 @@ func TestArianeConfigMerge(t *testing.T) {
 }
 
 func Test_ShouldRunWorkflow(t *testing.T) {
+	logger := zerolog.Nop()
+	ctx := log.WithLogger(context.Background(), &logger)
 	config := &config.ArianeConfig{
 		Triggers: map[string]config.TriggerConfig{
 			"/foo":                           {Workflows: []string{"foo.yaml"}},
@@ -385,6 +468,20 @@ func Test_ShouldRunWorkflow(t *testing.T) {
 			"both-paths-ignore.yaml": {
 				PathsRegex:       "(.*)",
 				PathsIgnoreRegex: "(test|Documentation|myproject)/",
+			},
+			"glob-ignore.yaml": {
+				PathsIgnore: []string{"docs/*.md", "assets/*.png", "!docs/guide.md", ".github/workflows/glob-ignore.yaml"},
+			},
+			"invalid-glob-ignore.yaml": {
+				PathsIgnore: []string{"["},
+			},
+			"glob-ignore-with-paths-regex.yaml": {
+				PathsRegex:  "src/",
+				PathsIgnore: []string{"docs/*.md"},
+			},
+			"glob-ignore-with-paths-ignore-regex.yaml": {
+				PathsIgnoreRegex: "assets/",
+				PathsIgnore:      []string{"docs/*.md"},
 			},
 		},
 		AllowedTeams: []string{
@@ -512,6 +609,54 @@ func Test_ShouldRunWorkflow(t *testing.T) {
 			ExpectedReason: "changes exist and both paths-regex and paths-ignore-regex are defined - don't run the workflow because only ignored file is changed",
 		},
 		{
+			Workflow:       "glob-ignore.yaml",
+			FilenamesJson:  []byte(`[{"filename": "docs/reference.md"}, {"filename": "assets/logo.png"}]`),
+			ExpectedResult: false,
+			ExpectedReason: "all changed files match paths-ignore globs",
+		},
+		{
+			Workflow:       "glob-ignore.yaml",
+			FilenamesJson:  []byte(`[{"filename": "docs/reference.md"}, {"filename": "src/main.go"}]`),
+			ExpectedResult: true,
+			ExpectedReason: "a changed source file falls outside the ignore globs",
+		},
+		{
+			Workflow:       "glob-ignore.yaml",
+			FilenamesJson:  []byte(`[{"filename": "docs/reference.md"}, {"filename": "docs/guide.md"}]`),
+			ExpectedResult: true,
+			ExpectedReason: "the negated glob restores docs/guide.md and triggers the workflow",
+		},
+		{
+			Workflow:       "glob-ignore.yaml",
+			FilenamesJson:  []byte(`[{"filename": ".github/workflows/glob-ignore.yaml"}]`),
+			ExpectedResult: false,
+			ExpectedReason: "paths-ignore applies to the workflow's own file",
+		},
+		{
+			Workflow:       "invalid-glob-ignore.yaml",
+			FilenamesJson:  []byte(`[{"filename": "src/main.go"}]`),
+			ExpectedResult: false,
+			ExpectedReason: "a malformed paths-ignore glob prevents the workflow from running",
+		},
+		{
+			Workflow:       "invalid-glob-ignore.yaml",
+			FilenamesJson:  []byte(`[{"filename": ".github/workflows/invalid-glob-ignore.yaml"}]`),
+			ExpectedResult: false,
+			ExpectedReason: "a malformed paths-ignore glob also prevents a workflow-file change from triggering a run",
+		},
+		{
+			Workflow:       "glob-ignore-with-paths-regex.yaml",
+			FilenamesJson:  []byte(`[{"filename": "src/main.go"}]`),
+			ExpectedResult: false,
+			ExpectedReason: "paths-ignore and paths-regex are mutually exclusive",
+		},
+		{
+			Workflow:       "glob-ignore-with-paths-ignore-regex.yaml",
+			FilenamesJson:  []byte(`[{"filename": "src/main.go"}]`),
+			ExpectedResult: false,
+			ExpectedReason: "paths-ignore and paths-ignore-regex are mutually exclusive",
+		},
+		{
 			Workflow:       "dependency.yaml",
 			FilenamesJson:  []byte(`[]`),
 			ExpectedResult: false,
@@ -566,7 +711,7 @@ func Test_ShouldRunWorkflow(t *testing.T) {
 		if err := json.Unmarshal(testCase.FilenamesJson, &files); err != nil {
 			t.Errorf("[TEST%v] ShouldrunWorkflow failed.\nCould not unmarshal the mocked json data.", idx+1)
 		}
-		result := config.ShouldRunWorkflow(context.Background(), testCase.Workflow, files)
+		result := config.ShouldRunWorkflow(ctx, testCase.Workflow, files)
 		if result != testCase.ExpectedResult {
 			t.Errorf("[TEST%v] ShouldRunWorkflow failed.\nfiles: %v;\nExpected reason to pass the test: %v", idx+1, files, testCase.ExpectedReason)
 		}
