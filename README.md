@@ -62,6 +62,10 @@ Github workflow builds a docker image and pushes it to Google Artifact Registry 
 
 ## Configuration
 
+### ignoring paths
+You can ignore paths in the repository by using `paths-ignore` and `paths-ignore-regex` in the workflow configuration. This allows you to avoid triggering workflows for changes that are not relevant to the workflow.
+You can also use `global-ignore-paths` to ignore paths for all workflows in the repository. This is useful for ignoring paths that are not relevant to any workflow, such as renovate config files.
+
 ### paths-regex hacks
 
 `paths-regex` and `paths-regex-ignore` can bloat to huge regexes, which can make config file unreadable. To avoid this, you can split the regex into multiple lines as follow:
@@ -76,6 +80,12 @@ Make sure to use `\` at the end of each line, except for the last one. The regex
 Make sure to also use double quotes around the regex, other forms of Yaml multi-line strings will convert newlines to spaces and break the regex.
 
 We also support a new `paths-ignore` list, which allows to specify paths to ignore using wildcards and inverted wildcards to pick out single paths/dirs from a parent dir. This is more readable than regexes and cannot be used in combination with `paths-ignore-regex`. See [example config](./example/ariane-config.yaml) for details.
+
+### linting configuration file
+
+```
+go run github.com/cilium/ariane/linter@main your-ariane-config.yaml
+```
 
 ## Local development
 

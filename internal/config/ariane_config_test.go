@@ -444,6 +444,7 @@ func Test_ShouldRunWorkflow(t *testing.T) {
 	logger := zerolog.Nop()
 	ctx := log.WithLogger(context.Background(), &logger)
 	config := &config.ArianeConfig{
+		GlobalIgnorePaths: []string{"global-ignore/*", "!global-ignore/keep.go"},
 		Triggers: map[string]config.TriggerConfig{
 			"/foo":                           {Workflows: []string{"foo.yaml"}},
 			"/bar":                           {Workflows: []string{"bar.yaml"}},
@@ -631,6 +632,24 @@ func Test_ShouldRunWorkflow(t *testing.T) {
 			FilenamesJson:  []byte(`[{"filename": ".github/workflows/glob-ignore.yaml"}]`),
 			ExpectedResult: false,
 			ExpectedReason: "paths-ignore applies to the workflow's own file",
+		},
+		{
+			Workflow:       "enterprise-foo.yaml",
+			FilenamesJson:  []byte(`[{"filename": "global-ignore/generated.go"}]`),
+			ExpectedResult: false,
+			ExpectedReason: "all changed files match global-ignore-paths",
+		},
+		{
+			Workflow:       "enterprise-foo.yaml",
+			FilenamesJson:  []byte(`[{"filename": "global-ignore/generated.go"}, {"filename": "src/main.go"}]`),
+			ExpectedResult: true,
+			ExpectedReason: "a changed file outside global-ignore-paths triggers the workflow",
+		},
+		{
+			Workflow:       "enterprise-foo.yaml",
+			FilenamesJson:  []byte(`[{"filename": "global-ignore/generated.go"}, {"filename": "global-ignore/keep.go"}]`),
+			ExpectedResult: true,
+			ExpectedReason: "a negated global-ignore-paths pattern re-includes the matching file",
 		},
 		{
 			Workflow:       "invalid-glob-ignore.yaml",

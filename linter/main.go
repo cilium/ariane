@@ -74,14 +74,15 @@ func parseAndValidate(path string) (*config.ArianeConfig, error) {
 		return nil, fmt.Errorf("failed to parse YAML as map: %w", err)
 	}
 	knownTopLevel := map[string]bool{
-		"feedback":           true,
-		"triggers":           true,
-		"workflows":          true,
-		"allowed-teams":      true,
-		"rerun":              true,
-		"stages-config":      true,
-		"schedule":           true,
-		"replace-depends-on": true,
+		"feedback":            true,
+		"triggers":            true,
+		"workflows":           true,
+		"allowed-teams":       true,
+		"rerun":               true,
+		"stages-config":       true,
+		"schedule":            true,
+		"replace-depends-on":  true,
+		"global-ignore-paths": true,
 	}
 	for key := range raw {
 		if !knownTopLevel[key] {
@@ -143,11 +144,9 @@ func validateConfig(cfg *config.ArianeConfig) []error {
 				errs = append(errs, fmt.Errorf("workflow %q has invalid paths-ignore-regex %q: %v", workflow, wfCfg.PathsIgnoreRegex, err))
 			}
 		}
-		if len(wfCfg.PathsIgnore) > 0 {
-			for _, ignore := range wfCfg.PathsIgnore {
-				if _, err := path.Match(ignore, "test"); err != nil {
-					errs = append(errs, fmt.Errorf("workflow %q has invalid paths-ignore entry %q: %v", workflow, ignore, err))
-				}
+		for _, ignore := range wfCfg.PathsIgnore {
+			if _, err := path.Match(ignore, "test"); err != nil {
+				errs = append(errs, fmt.Errorf("workflow %q has invalid paths-ignore entry %q: %v", workflow, ignore, err))
 			}
 		}
 		if len(wfCfg.PathsIgnore) > 0 && wfCfg.PathsIgnoreRegex != "" {
@@ -171,6 +170,13 @@ func validateConfig(cfg *config.ArianeConfig) []error {
 			if stage.Command == "" {
 				errs = append(errs, fmt.Errorf("stage[%d] has no command", i))
 			}
+		}
+	}
+
+	// Validate global ignore paths
+	for _, ignore := range cfg.GlobalIgnorePaths {
+		if _, err := path.Match(ignore, "test"); err != nil {
+			errs = append(errs, fmt.Errorf("global-ignore-paths has invalid entry %q: %v", ignore, err))
 		}
 	}
 

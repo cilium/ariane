@@ -22,13 +22,14 @@ const (
 )
 
 type ArianeConfig struct {
-	Feedback         FeedbackConfig                      `yaml:"feedback,omitempty"`
-	Triggers         map[string]TriggerConfig            `yaml:"triggers"`
-	Workflows        map[string]WorkflowPathsRegexConfig `yaml:"workflows"`
-	AllowedTeams     []string                            `yaml:"allowed-teams,omitempty"`
-	RerunConfig      *RerunConfig                        `yaml:"rerun,omitempty"`
-	StagesConfig     *StagesConfig                       `yaml:"stages-config,omitempty"`
-	ReplaceDependsOn map[string][]string                 `yaml:"replace-depends-on,omitempty"`
+	Feedback          FeedbackConfig                      `yaml:"feedback,omitempty"`
+	Triggers          map[string]TriggerConfig            `yaml:"triggers"`
+	Workflows         map[string]WorkflowPathsRegexConfig `yaml:"workflows"`
+	AllowedTeams      []string                            `yaml:"allowed-teams,omitempty"`
+	RerunConfig       *RerunConfig                        `yaml:"rerun,omitempty"`
+	StagesConfig      *StagesConfig                       `yaml:"stages-config,omitempty"`
+	ReplaceDependsOn  map[string][]string                 `yaml:"replace-depends-on,omitempty"`
+	GlobalIgnorePaths []string                            `yaml:"global-ignore-paths,omitempty"`
 }
 
 // FeedbackConfig contains configuration for feedback by ariane bot to the PR in the form of comments
@@ -229,6 +230,16 @@ func (config *ArianeConfig) ShouldRunWorkflow(ctx context.Context, workflow stri
 		// 	return true
 		// }
 
+		ignoredGlobally, err := config.ShouldIgnorePath(filename)
+		if err != nil {
+			log.FromContext(ctx).Err(err).Msgf("cannot match file %q against global-ignore-paths list, path is malformed", filename)
+			return false
+		}
+		if ignoredGlobally {
+			numberIgnoredFiles += 1
+			continue
+		}
+
 		// Alternatively, only run the workflow if:
 		//	The workflow file has been updated
 		//	PathsRegex has a match
@@ -354,6 +365,10 @@ func (config *ArianeConfig) Merge(other *ArianeConfig) *ArianeConfig {
 		config.StagesConfig = other.StagesConfig
 	}
 
+	if len(other.GlobalIgnorePaths) > 0 {
+		config.GlobalIgnorePaths = other.GlobalIgnorePaths
+	}
+
 	return config
 }
 
@@ -391,7 +406,15 @@ func (config *ArianeConfig) IsDependencyOfRunnableWorkflow(ctx context.Context, 
 }
 
 func (w WorkflowPathsRegexConfig) ShouldIgnorePath(filePath string) (ignored bool, err error) {
-	for _, ignore := range w.PathsIgnore {
+	return shouldIgnorePath(filePath, w.PathsIgnore)
+}
+
+func (c *ArianeConfig) ShouldIgnorePath(filePath string) (ignored bool, err error) {
+	return shouldIgnorePath(filePath, c.GlobalIgnorePaths)
+}
+
+func shouldIgnorePath(filePath string, ignorePaths []string) (ignored bool, err error) {
+	for _, ignore := range ignorePaths {
 		if strings.HasPrefix(ignore, "!") {
 			// If the ignore pattern starts with "!", it means we want to un-ignore this path if it matches.
 			if ignored {
