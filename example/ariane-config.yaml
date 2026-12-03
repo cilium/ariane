@@ -1,6 +1,9 @@
 allowed-teams:
   - organization-members
 
+global-ignore-paths:
+  - "renovate.json5" # if only this file is changed, no workflows will be triggered
+
 triggers:
   /test:
     workflows:
