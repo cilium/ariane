@@ -3,6 +3,7 @@ module github.com/cilium/ariane
 go 1.27.0
 
 require (
+	github.com/bmatcuk/doublestar/v4 v4.10.7
 	github.com/google/go-github/v92 v92.0.0
 	github.com/gregjones/httpcache v0.0.0-20190611155906-901d90724c79
 	github.com/hmdsefi/gograph v0.11.0
