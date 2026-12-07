@@ -186,6 +186,18 @@ func TestShouldIgnorePath(t *testing.T) {
 			wantIgnored: true,
 		},
 		{
+			name:        "double star matches across directories",
+			patterns:    []string{"**/*.md"},
+			filePath:    "heavily/nested/guide/guide.md",
+			wantIgnored: true,
+		},
+		{
+			name:        "double star matches across directories, but not if a later pattern restores it",
+			patterns:    []string{"**/*.md", "!docs/guide.md"},
+			filePath:    "docs/guide.md",
+			wantIgnored: false,
+		},
+		{
 			name:     "invalid glob",
 			patterns: []string{"docs/*.md", "["},
 			filePath: "docs/guide.md",
