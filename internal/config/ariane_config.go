@@ -6,11 +6,11 @@ package config
 import (
 	"context"
 	"fmt"
-	"path"
 	"regexp"
 	"slices"
 	"strings"
 
+	"github.com/bmatcuk/doublestar/v4"
 	"github.com/google/go-github/v92/github"
 	"gopkg.in/yaml.v3"
 
@@ -418,7 +418,7 @@ func shouldIgnorePath(filePath string, ignorePaths []string) (ignored bool, err 
 		if strings.HasPrefix(ignore, "!") {
 			// If the ignore pattern starts with "!", it means we want to un-ignore this path if it matches.
 			if ignored {
-				i, err := path.Match(ignore[1:], filePath)
+				i, err := doublestar.PathMatch(ignore[1:], filePath)
 				ignored = !i
 				if err != nil {
 					return false, err
@@ -426,7 +426,7 @@ func shouldIgnorePath(filePath string, ignorePaths []string) (ignored bool, err 
 			}
 		} else {
 			// we ignore the path if it was already ignored or if it matches the current ignore pattern
-			i, err := path.Match(ignore, filePath)
+			i, err := doublestar.PathMatch(ignore, filePath)
 			ignored = ignored || i
 			if err != nil {
 				return false, err
