@@ -118,26 +118,30 @@ func (w *WorkflowProcessor) triggerWorkflow(ctx context.Context, workflow string
 }
 
 func (w *WorkflowProcessor) rerunFailedJobs(ctx context.Context, workflow string, runID int64, wg *sync.WaitGroup) {
-	jobListOpts := &github.ListWorkflowJobsOptions{ListOptions: github.ListOptions{PerPage: 200}}
+	jobListOpts := &github.ListWorkflowJobsOptions{ListOptions: github.ListOptions{PerPage: 100}}
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		ctx, cancel := context.WithTimeout(ctx, w.runDelay+time.Second*5)
-		defer cancel()
 
-		jobs, _, err := w.client.Actions.ListWorkflowJobs(ctx, w.owner, w.repo, runID, jobListOpts)
-		if err != nil {
-			w.logger.Err(err).Msgf("Failed to list workflow %s jobs run_id %d", workflow, runID)
-			return
-		}
+		ctx = context.WithoutCancel(ctx)
 
 		var jobID int64
-		// Find the commit-status-start job
-		for _, job := range jobs.Jobs {
-			if job.GetName() == "Commit Status Start" {
-				jobID = job.GetID()
+		for {
+			jobs, response, err := w.client.Actions.ListWorkflowJobs(ctx, w.owner, w.repo, runID, jobListOpts)
+			if err != nil {
+				w.logger.Err(err).Msgf("Failed to list workflow %s jobs run_id %d", workflow, runID)
+				return
+			}
+
+			for _, job := range jobs.Jobs {
+				if job.GetName() == "Commit Status Start" {
+					jobID = job.GetID()
+				}
+			}
+			if response == nil || response.NextPage == 0 {
 				break
 			}
+			jobListOpts.Page = response.NextPage
 		}
 		if jobID != 0 {
 			w.logger.Debug().Msgf("re-running commit-status-start job %d", jobID)
@@ -203,7 +207,7 @@ func (w *WorkflowProcessor) createWorkflowDispatchEvent(prNumber int, contextRef
 // getPRFiles returns the list of files updated as part of a PR
 func (w *WorkflowProcessor) getPRFiles(ctx context.Context, prNumber int) ([]*github.CommitFile, error) {
 	var files []*github.CommitFile
-	opt := &github.ListOptions{PerPage: 500}
+	opt := &github.ListOptions{PerPage: 100}
 	for {
 		newFiles, response, err := w.client.PullRequests.ListFiles(ctx, w.owner, w.repo, prNumber, opt)
 		if err != nil {

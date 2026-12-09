@@ -6,8 +6,10 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 
 	"github.com/cilium/ariane/internal/config"
@@ -275,5 +277,79 @@ func Test_shouldSkipWorkflow_statuses(t *testing.T) {
 				t.Errorf("shouldSkipWorkflow(%q) = %t, want %t", testCase.status, got, testCase.shouldSkip)
 			}
 		})
+	}
+}
+
+func TestWorkflowProcessorRerunFailedJobsPaginatesWithDetachedContext(t *testing.T) {
+	var server *httptest.Server
+	var mu sync.Mutex
+	var pages []string
+	var rerunJobCalled, rerunFailedJobsCalled bool
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /repos/owner/repo/actions/runs/99/jobs", func(w http.ResponseWriter, r *http.Request) {
+		page := r.URL.Query().Get("page")
+		if r.URL.Query().Get("per_page") != "100" {
+			t.Errorf("per_page = %q, want 100", r.URL.Query().Get("per_page"))
+		}
+		mu.Lock()
+		pages = append(pages, page)
+		mu.Unlock()
+
+		if page == "" {
+			w.Header().Set("Link", fmt.Sprintf("<%s/repos/owner/repo/actions/runs/99/jobs?per_page=100&page=2>; rel=\"next\"", server.URL))
+			_, _ = fmt.Fprint(w, `{"total_count":101,"jobs":[{"id":100,"name":"Build","status":"completed","conclusion":"failure"}]}`)
+			return
+		}
+		if page != "2" {
+			t.Errorf("page = %q, want 2", page)
+		}
+		_, _ = fmt.Fprint(w, `{"total_count":101,"jobs":[{"id":202,"name":"Commit Status Start","status":"completed","conclusion":"success"}]}`)
+	})
+	mux.HandleFunc("POST /repos/owner/repo/actions/jobs/202/rerun", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		rerunJobCalled = true
+		mu.Unlock()
+		w.WriteHeader(http.StatusCreated)
+	})
+	mux.HandleFunc("POST /repos/owner/repo/actions/runs/99/rerun-failed-jobs", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		rerunFailedJobsCalled = true
+		mu.Unlock()
+		w.WriteHeader(http.StatusCreated)
+	})
+	server = httptest.NewServer(mux)
+	defer server.Close()
+
+	baseURL := server.URL + "/"
+	client, err := github.NewClient(github.WithURLs(&baseURL, &baseURL))
+	if err != nil {
+		t.Fatalf("creating GitHub client: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	processor := &WorkflowProcessor{
+		client:   client,
+		owner:    "owner",
+		repo:     "repo",
+		logger:   zerolog.Nop(),
+		runDelay: 0,
+	}
+
+	var wg sync.WaitGroup
+	processor.rerunFailedJobs(ctx, "workflow.yaml", 99, &wg)
+	wg.Wait()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(pages) != 2 || pages[0] != "" || pages[1] != "2" {
+		t.Errorf("listed pages = %v, want first page and page 2", pages)
+	}
+	if !rerunJobCalled {
+		t.Error("expected Commit Status Start job from page 2 to be rerun")
+	}
+	if !rerunFailedJobsCalled {
+		t.Error("expected failed jobs to be rerun")
 	}
 }
