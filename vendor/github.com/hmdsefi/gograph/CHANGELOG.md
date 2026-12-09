@@ -7,6 +7,95 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-09
+
+### Added
+
+- `path.Tour` returns an order of stops and the cost of visiting them in that
+  order and returning to the first, with the cheapest path between each pair
+  through the rest of the graph, so a road network works as it is. The tour is
+  approximate: nearest neighbor, then 2-opt, with a reversed run costed in its
+  new direction on a directed graph. One Dijkstra search per stop gives the
+  costs, O(m·(V+E) log V) for m stops, and prefix sums check each 2-opt run in
+  O(1), so a pass takes O(m² + a·m) for the a runs it tries to reverse. On a
+  100 by 100 grid, 100 stops take 66 ms and 3.5 MB, where a `DijkstraPaths`
+  search per stop and 2-opt that adds up the whole tour for each move take
+  237 ms and 198 MB. The new `path.ErrInvalidStops` reports a stop given
+  twice. ([#196], [#317])
+- `dag.OrderByAncestorScore` ranks the vertices of a DAG by the ratio of two
+  sums over each vertex and its ancestors, highest first, the way a
+  transaction pool ranks by the fee rate of a transaction and everything it
+  needs. Each ancestor counts once, however many paths lead from it. The sums
+  are found 64 vertices at a time with bit masks and tables of subset sums,
+  for O(⌈V/64⌉·(V+E) + V log V) time and O(V+E) extra space. On a DAG of
+  10,000 vertices and 50,000 edges it takes 12 ms, where a search back from
+  each vertex takes 48 ms. The new `dag.ErrZeroDenominator` reports a set
+  whose denominators sum to 0. ([#203], [#316])
+- `util.TopK` returns up to k items of a list, the best first by a caller's
+  comparison, with ties in their original order. It keeps the k best in a
+  heap, so time is O(n log k) and extra space is O(k), and the list is left as
+  it was. On a million integers, the top 10 take 0.86 ms and 160 B, where a
+  stable sort of a copy takes 150 ms and 8 MB. `util.ErrInvalidK` reports a k
+  below 0, and `util.ErrNilBetter` a nil comparison. ([#202], [#315])
+- `path.IDAStar` returns the cheapest path from one vertex to another and its
+  cost, with the cost and heuristic contract of `path.AStar`. It repeats a
+  depth-first search with a rising limit on the estimated total and keeps only
+  the current path, so extra space is O(L·d) for a search path of up to L
+  vertices with at most d neighbors each: it grows with how deep the search
+  goes, not with how many vertices it reaches. It repeats work, and `AStar` is
+  faster when its frontier fits in memory. On a tree of 87,381 vertices,
+  finding the cheapest leaf takes 3.5 ms and 2.4 KB, where `AStar` takes 6.7 ms
+  and 6.7 MB. On a 7 by 7 grid with no heuristic it takes 4.8 ms, where `AStar`
+  takes 0.008 ms. ([#201], [#313])
+- `path.AllSimplePaths` returns every path from one vertex to another that
+  doesn't repeat a vertex, in depth-first order, and `path.AllSimplePathsSeq`
+  yields them lazily. `WithMaxLength` limits the number of edges and
+  `WithLimit` the number of paths, and a value below 1 returns
+  `path.ErrInvalidLimit`. A vertex that can't reach the goal around the
+  current path is blocked, as in Johnson's algorithm, so time is
+  O((V+E)·(N+1)) for N paths, or O(L²·(V+E)·(N+1)) with a maximum length L,
+  and extra space is O(V+E). On a 10 by 10 grid, the 621,452 paths of at most
+  20 edges between opposite corners take 0.14 s, where a depth-first search
+  that skips only the vertices that can't reach the goal takes 2.2 s.
+  ([#119], [#312])
+- `path.Cycles` returns the elementary cycles of a directed graph, up to a
+  limit, with Johnson's algorithm. Each cycle starts at its earliest vertex in
+  `GetAllVertices` order, and the same graph and limit give the same cycles in
+  the same order. Time is O((V+E)·(c+1)) for the c cycles returned, and extra
+  space is O(V+E). The strongly connected components are found once, and only
+  the component of the last start is split again. On a random graph of 1,000
+  vertices and 3,000 edges, the first cycle takes 0.07 ms and 10,000 cycles
+  take 9.6 ms, where a depth-first search without Johnson's blocking found no
+  cycle in 3 minutes. A chain of 16,000 vertices with a self-loop each takes
+  1.2 ms, where finding the components again from each start takes 1.1 s. The
+  new `path.ErrInvalidLimit` reports a limit below 1. ([#195], [#311])
+- New `tree` package. `tree.Kruskal` and `tree.Prim` return a minimum
+  spanning forest of an undirected graph: the edges of a minimum spanning tree
+  of each connected component, and their total weight. Each undirected edge
+  counts once, and both functions return the same edges in the same order,
+  with ties broken by vertex order. `Kruskal` takes O(V + E log E) time and
+  O(V+E) extra space. `Prim` keeps the vertices outside the tree in an indexed
+  d-ary heap with d = max(2, E/V), for O(E log_d V + V log V) time and O(V)
+  extra space. On a complete graph of 1,000 vertices, `Prim` takes 42 ms and
+  0.11 MB, where a heap with an entry for each edge takes 557 ms and 136 MB.
+  ([#112], [#310])
+- New `unionfind` package. `unionfind.Sets` merges labels into disjoint groups
+  as pairs arrive, with `Add`, `Union`, `Find`, `Connected` and `Groups`, using
+  union by rank and path compression. Groups and their members come back in
+  the order the labels were first added. A label that isn't equal to itself,
+  such as a float NaN, is never stored, since a map can't find it again: `Add`
+  ignores it, `Union` adds only the other label, and `Find` and `Connected`
+  report it as never added.
+  ([#204], [#255], [#314])
+
+### Changed
+
+- `.agents/skills/gograph/SKILL.md` has a row for each function added for
+  v0.12.0: `tree.Kruskal`, `tree.Prim`, `util.TopK`, `dag.OrderByAncestorScore`,
+  and in `path`, `Cycles`, `AllSimplePaths`, `AllSimplePathsSeq`, `IDAStar` and
+  `Tour`. The `unionfind.New` row says that a label not equal to itself is
+  never stored. ([#223], [#318])
+
 ## [0.11.0] - 2026-11-17
 
 ### Added
@@ -516,7 +605,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Core graph data structures.
 - Basic traversal iterators.
 
-[Unreleased]: https://github.com/hmdsefi/gograph/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/hmdsefi/gograph/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/hmdsefi/gograph/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/hmdsefi/gograph/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/hmdsefi/gograph/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/hmdsefi/gograph/compare/v0.9.0...v0.9.1
@@ -682,3 +772,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [#306]: https://github.com/hmdsefi/gograph/pull/306
 [#222]: https://github.com/hmdsefi/gograph/issues/222
 [#307]: https://github.com/hmdsefi/gograph/pull/307
+[#204]: https://github.com/hmdsefi/gograph/issues/204
+[#255]: https://github.com/hmdsefi/gograph/pull/255
+[#112]: https://github.com/hmdsefi/gograph/issues/112
+[#310]: https://github.com/hmdsefi/gograph/pull/310
+[#195]: https://github.com/hmdsefi/gograph/issues/195
+[#311]: https://github.com/hmdsefi/gograph/pull/311
+[#119]: https://github.com/hmdsefi/gograph/issues/119
+[#312]: https://github.com/hmdsefi/gograph/pull/312
+[#201]: https://github.com/hmdsefi/gograph/issues/201
+[#313]: https://github.com/hmdsefi/gograph/pull/313
+[#314]: https://github.com/hmdsefi/gograph/pull/314
+[#202]: https://github.com/hmdsefi/gograph/issues/202
+[#315]: https://github.com/hmdsefi/gograph/pull/315
+[#203]: https://github.com/hmdsefi/gograph/issues/203
+[#316]: https://github.com/hmdsefi/gograph/pull/316
+[#196]: https://github.com/hmdsefi/gograph/issues/196
+[#317]: https://github.com/hmdsefi/gograph/pull/317
+[#223]: https://github.com/hmdsefi/gograph/issues/223
+[#318]: https://github.com/hmdsefi/gograph/pull/318
