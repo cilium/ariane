@@ -46,19 +46,25 @@ func rerunFailedJobs(ctx context.Context, client *github.Client, owner, repo str
 		ListOptions: github.ListOptions{PerPage: 100},
 	}
 
-	jobs, _, err := client.Actions.ListWorkflowJobs(ctx, owner, repo, runID, jobListOpts)
-	if err != nil {
-		logger.Error().Err(err).Msgf("Failed to list workflow jobs for run ID %d", runID)
-		return err
-	}
-
 	hasFailedJobs := false
-	for _, job := range jobs.Jobs {
-		if job.GetConclusion() == "failure" {
-			hasFailedJobs = true
-			logger.Debug().Msgf("Found failed job: %s (ID: %d)", job.GetName(), job.GetID())
+	for {
+		jobs, response, err := client.Actions.ListWorkflowJobs(ctx, owner, repo, runID, jobListOpts)
+		if err != nil {
+			logger.Error().Err(err).Msgf("Failed to list workflow jobs for run ID %d", runID)
+			return err
+		}
+
+		for _, job := range jobs.Jobs {
+			if job.GetConclusion() == "failure" {
+				hasFailedJobs = true
+				logger.Debug().Msgf("Found failed job: %s (ID: %d)", job.GetName(), job.GetID())
+				break
+			}
+		}
+		if hasFailedJobs || response == nil || response.NextPage == 0 {
 			break
 		}
+		jobListOpts.Page = response.NextPage
 	}
 
 	if !hasFailedJobs {
