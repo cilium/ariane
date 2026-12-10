@@ -2,14 +2,21 @@ package handlers
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/cilium/ariane/internal/config"
 	"github.com/google/go-github/v92/github"
+	"github.com/gregjones/httpcache"
+	"github.com/palantir/go-githubapp/githubapp"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"go.uber.org/mock/gomock"
@@ -402,6 +409,212 @@ func TestPRHandle_PendingMarkersClearedOnlyOnPush(t *testing.T) {
 
 			assert.NoError(t, handler.Handle(context.Background(), "pull_request", "deliveryID", payload))
 			assert.Equal(t, tc.expectedRemoved, calls.removed)
+		})
+	}
+}
+
+func TestPRHandle_SynchronizeWaitsForWebhookHead(t *testing.T) {
+	const installationID int64 = 123
+	const previousSHA = "previous-head"
+	const pushedSHA = "pushed-head"
+
+	tests := []struct {
+		name        string
+		after       *string
+		webhookHead string
+		heads       []string
+		wantProcess bool
+		nextHead    string
+	}{
+		{
+			name:        "after takes precedence over the pull request head",
+			after:       new(pushedSHA),
+			webhookHead: previousSHA,
+			heads:       []string{previousSHA, pushedSHA},
+			wantProcess: true,
+		},
+		{
+			name:        "falls back to the pull request head when after is missing",
+			webhookHead: pushedSHA,
+			heads:       []string{previousSHA, pushedSHA},
+			wantProcess: true,
+		},
+		{
+			name:        "REST still returns the previous head",
+			after:       new(pushedSHA),
+			webhookHead: pushedSHA,
+			heads:       []string{previousSHA, previousSHA},
+			nextHead:    pushedSHA,
+		},
+		{
+			name:        "a later push supersedes the event",
+			after:       new(pushedSHA),
+			webhookHead: pushedSHA,
+			heads:       []string{"later-head"},
+		},
+	}
+
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("Failed to generate test app key: %v", err)
+	}
+	privateKey := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
+
+	oldGetConfig := configGetArianeConfigFromRepository
+	t.Cleanup(func() { configGetArianeConfigFromRepository = oldGetConfig })
+	configGetArianeConfigFromRepository = func(*github.Client, context.Context, string, string, string) (*config.ArianeConfig, error) {
+		return &config.ArianeConfig{
+			Triggers: map[string]config.TriggerConfig{
+				"/default": {Workflows: []string{"build.yaml"}},
+				"/test":    {Workflows: []string{"test.yaml"}, DependsOn: []string{"build.yaml"}},
+			},
+		}, nil
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			originHeads := append([]string{previousSHA}, tt.heads...)
+			if tt.nextHead != "" {
+				originHeads = append(originHeads, tt.nextHead)
+			}
+			var (
+				mu              sync.Mutex
+				reads           int
+				calls           markerCalls
+				checkedHeads    []string
+				dispatchedHeads []any
+			)
+			comments := []*github.IssueComment{{ID: new(int64(55)), Body: new("/test")}}
+			mux := pendingMarkerMux(t, comments, &calls)
+			mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusCreated)
+				_ = json.NewEncoder(w).Encode(&github.InstallationToken{
+					Token:     new("test-token"),
+					ExpiresAt: &github.Timestamp{Time: time.Now().Add(time.Hour)},
+				})
+			})
+			mux.HandleFunc("GET /repos/owner/repo/pulls/101", func(w http.ResponseWriter, r *http.Request) {
+				head := originHeads[min(reads, len(originHeads)-1)]
+				reads++
+				w.Header().Set("Cache-Control", "private, max-age=60, s-maxage=60")
+				_ = json.NewEncoder(w).Encode(&github.PullRequest{
+					Number: new(101),
+					State:  new("open"),
+					User:   &github.User{Login: new("owner[bot]")},
+					Head: &github.PullRequestBranch{
+						SHA: new(head),
+						Ref: new("pr/owner/mybugfix"),
+						Repo: &github.Repository{
+							Owner: &github.User{Login: new("owner")},
+							Name:  new("repo"),
+						},
+					},
+					Base: &github.PullRequestBranch{Ref: new("main")},
+				})
+			})
+			mux.HandleFunc("GET /repos/owner/repo/pulls/101/files", func(w http.ResponseWriter, r *http.Request) {
+				_ = json.NewEncoder(w).Encode([]github.CommitFile{{Filename: new("README.md")}})
+			})
+			mux.HandleFunc("GET /repos/owner/repo/actions/workflows/build.yaml/runs", func(w http.ResponseWriter, r *http.Request) {
+				sha := r.URL.Query().Get("head_sha")
+				checkedHeads = append(checkedHeads, sha)
+				runs := &github.WorkflowRuns{}
+				if sha != pushedSHA {
+					runs.WorkflowRuns = []*github.WorkflowRun{{Status: new("completed"), Conclusion: new("success")}}
+				}
+				_ = json.NewEncoder(w).Encode(runs)
+			})
+			mux.HandleFunc("POST /repos/owner/repo/actions/workflows/build.yaml/dispatches", func(w http.ResponseWriter, r *http.Request) {
+				var dispatch github.CreateWorkflowDispatchEventRequest
+				if assert.NoError(t, json.NewDecoder(r.Body).Decode(&dispatch)) {
+					dispatchedHeads = append(dispatchedHeads, dispatch.Inputs["SHA"])
+				}
+				w.WriteHeader(http.StatusNoContent)
+			})
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				mux.ServeHTTP(w, r)
+			}))
+			defer server.Close()
+
+			// Use the same installation client and HTTP cache configuration as main.
+			appConfig := githubapp.Config{V3APIURL: server.URL}
+			appConfig.App.IntegrationID = 1
+			appConfig.App.PrivateKey = string(privateKey)
+			creator, err := githubapp.NewDefaultCachingClientCreator(appConfig,
+				githubapp.WithClientCaching(false, func() httpcache.Cache { return httpcache.NewMemoryCache() }),
+			)
+			if err != nil {
+				t.Fatalf("Failed to create GitHub client factory: %v", err)
+			}
+			client, err := creator.NewInstallationClient(installationID)
+			if err != nil {
+				t.Fatalf("Failed to create GitHub installation client: %v", err)
+			}
+
+			// Prime the cache and prove that an ordinary second lookup reuses it.
+			for range 2 {
+				pr, _, err := client.PullRequests.Get(t.Context(), "owner", "repo", 101)
+				if err != nil {
+					t.Fatalf("Failed to fetch pull request: %v", err)
+				}
+				assert.Equal(t, previousSHA, pr.GetHead().GetSHA())
+			}
+			mu.Lock()
+			assert.Equal(t, 1, reads, "ordinary lookups should share a cached response")
+			mu.Unlock()
+
+			handler := &PullRequestHandler{
+				ClientCreator:    creator,
+				MaxRetryAttempts: len(tt.heads) - 1,
+				AppBotLogin:      testAppBotLogin,
+			}
+			payload, err := json.Marshal(&github.PullRequestEvent{
+				Action: new("synchronize"),
+				Before: new(previousSHA),
+				After:  tt.after,
+				PullRequest: &github.PullRequest{
+					Number: new(101),
+					Head:   &github.PullRequestBranch{SHA: new(tt.webhookHead)},
+				},
+				Repo:         &github.Repository{Owner: &github.User{Login: new("owner")}, Name: new("repo")},
+				Installation: &github.Installation{ID: new(installationID)},
+			})
+			if err != nil {
+				t.Fatalf("Failed to encode synchronize event: %v", err)
+			}
+
+			logWriter := &LogWriter{}
+			logger := zerolog.New(logWriter).Level(zerolog.WarnLevel)
+			assert.NoError(t, handler.Handle(logger.WithContext(t.Context()), "pull_request", "deliveryID", payload))
+			mu.Lock()
+			assert.Equal(t, 1+len(tt.heads), reads, "each synchronize lookup should reach GitHub")
+			assert.Equal(t, tt.wantProcess, calls.listed, "pending marker lookup")
+			assert.Equal(t, tt.wantProcess, calls.removed, "pending marker removal")
+			if tt.wantProcess {
+				assert.Equal(t, []string{pushedSHA}, checkedHeads)
+				assert.Equal(t, []any{pushedSHA}, dispatchedHeads)
+			} else {
+				assert.Empty(t, checkedHeads)
+				assert.Empty(t, dispatchedHeads)
+				assert.Contains(t, logWriter.String(), "Skipping PR update because the fetched head did not match the webhook")
+				assert.NotContains(t, logWriter.String(), `"level":"error"`)
+			}
+			mu.Unlock()
+
+			if tt.nextHead != "" {
+				// GitHub has caught up since the skipped event. An ordinary lookup,
+				// such as the one used for /test, should see the new head.
+				pr, _, err := client.PullRequests.Get(t.Context(), "owner", "repo", 101)
+				if err != nil {
+					t.Fatalf("Failed to fetch pull request after skipped synchronize: %v", err)
+				}
+				assert.Equal(t, tt.nextHead, pr.GetHead().GetSHA())
+				mu.Lock()
+				assert.Equal(t, 2+len(tt.heads), reads, "the ordinary lookup should reach GitHub after the skipped event")
+				mu.Unlock()
+			}
 		})
 	}
 }
