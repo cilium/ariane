@@ -6,9 +6,9 @@ package main
 import (
 	"fmt"
 	"os"
-	"path"
 	"regexp"
 
+	"github.com/bmatcuk/doublestar/v4"
 	"gopkg.in/yaml.v3"
 
 	"github.com/cilium/ariane/internal/config"
@@ -145,7 +145,7 @@ func validateConfig(cfg *config.ArianeConfig) []error {
 			}
 		}
 		for _, ignore := range wfCfg.PathsIgnore {
-			if _, err := path.Match(ignore, "test"); err != nil {
+			if _, err := doublestar.PathMatch(ignore, "test"); err != nil {
 				errs = append(errs, fmt.Errorf("workflow %q has invalid paths-ignore entry %q: %v", workflow, ignore, err))
 			}
 		}
@@ -175,7 +175,7 @@ func validateConfig(cfg *config.ArianeConfig) []error {
 
 	// Validate global ignore paths
 	for _, ignore := range cfg.GlobalIgnorePaths {
-		if _, err := path.Match(ignore, "test"); err != nil {
+		if _, err := doublestar.PathMatch(ignore, "test"); err != nil {
 			errs = append(errs, fmt.Errorf("global-ignore-paths has invalid entry %q: %v", ignore, err))
 		}
 	}
