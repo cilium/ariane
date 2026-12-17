@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strings"
 
 	"github.com/bmatcuk/doublestar/v4"
 	"gopkg.in/yaml.v3"
@@ -63,6 +64,18 @@ func parseAndValidate(path string) (*config.ArianeConfig, error) {
 		return nil, fmt.Errorf("failed to read file: %w", err)
 	}
 
+	var root yaml.Node
+	if err := yaml.Unmarshal(data, &root); err != nil {
+		return nil, fmt.Errorf("failed to parse YAML: %w", err)
+	}
+	if errs := validateYAMLStyle(&root); len(errs) > 0 {
+		messages := make([]string, len(errs))
+		for i, err := range errs {
+			messages[i] = err.Error()
+		}
+		return nil, fmt.Errorf("YAML style errors:\n  - %s", strings.Join(messages, "\n  - "))
+	}
+
 	var cfg config.ArianeConfig
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return nil, fmt.Errorf("failed to parse YAML: %w", err)
@@ -98,6 +111,53 @@ func parseAndValidate(path string) (*config.ArianeConfig, error) {
 	}
 
 	return &cfg, nil
+}
+
+// validateYAMLStyle checks two-space indentation and alphabetic mapping-key order.
+// Sequence item order is preserved because it may be meaningful to the config.
+func validateYAMLStyle(root *yaml.Node) []error {
+	var errs []error
+	if len(root.Content) > 0 {
+		validateYAMLNodeStyle(root.Content[0], 1, &errs)
+	}
+	return errs
+}
+
+func validateYAMLNodeStyle(node *yaml.Node, expectedColumn int, errs *[]error) {
+	if node.Style&yaml.FlowStyle != 0 {
+		return
+	}
+
+	switch node.Kind {
+	case yaml.MappingNode:
+		var previousKey string
+		for i := 0; i+1 < len(node.Content); i += 2 {
+			key, value := node.Content[i], node.Content[i+1]
+			if key.Column != expectedColumn {
+				*errs = append(*errs, fmt.Errorf("line %d: mapping key %q starts in column %d; expected column %d", key.Line, key.Value, key.Column, expectedColumn))
+			}
+			if key.Kind == yaml.ScalarNode {
+				if i > 0 && key.Value < previousKey {
+					*errs = append(*errs, fmt.Errorf("line %d: mapping key %q must come before %q alphabetically", key.Line, key.Value, previousKey))
+				}
+				previousKey = key.Value
+			}
+			if (value.Kind == yaml.MappingNode || value.Kind == yaml.SequenceNode) && value.Line > key.Line {
+				validateYAMLNodeStyle(value, key.Column+2, errs)
+			}
+		}
+	case yaml.SequenceNode:
+		if node.Column != expectedColumn {
+			*errs = append(*errs, fmt.Errorf("line %d: sequence starts in column %d; expected column %d", node.Line, node.Column, expectedColumn))
+		}
+		for _, item := range node.Content {
+			if item.Kind == yaml.MappingNode || item.Kind == yaml.SequenceNode {
+				validateYAMLNodeStyle(item, node.Column+2, errs)
+			} else if item.Column != node.Column+2 {
+				*errs = append(*errs, fmt.Errorf("line %d: sequence item starts in column %d; expected column %d", item.Line, item.Column, node.Column+2))
+			}
+		}
+	}
 }
 
 func validateConfig(cfg *config.ArianeConfig) []error {
