@@ -24,3 +24,6 @@ ariane
 
 # ignore local server configs
 server-config*.yaml
+
+# macOS system files
+.DS_Store
