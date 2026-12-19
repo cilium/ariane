@@ -62,6 +62,49 @@ Github workflow builds a docker image and pushes it to Google Artifact Registry 
 
 ## Configuration
 
+### feedback
+
+The optional `feedback` section controls Ariane's diagnostic comments, workflow status reports, and reactions on pull requests.
+
+```yaml
+feedback:
+  report-all-workflows: false
+  reactions: true
+  verbose: false
+  workflows-report: false
+```
+
+- `verbose` (default `false`) enables diagnostic comments when a trigger cannot be handled. Set it to `true` together with `workflows-report` to post a workflow status table.
+- `reactions` (default `true`) enables reactions on comments and pull requests. Ariane's thumbs-up reaction for a trigger waiting on dependencies is added regardless of this setting.
+- `workflows-report` (default `false`) enables the workflow status table. It is posted only when `verbose` is also `true`.
+- `report-all-workflows` (default `false`) includes successful and skipped workflows in that table, including workflows that were already complete. When disabled, the table omits those statuses.
+
+### replace-depends-on
+
+Use `replace-depends-on` in a later config file when merging configs to replace dependency trigger phrases from an earlier config without redefining the entire trigger. Each key is the existing dependency phrase, and its list contains the trigger phrases that should replace it.
+
+For example, if the base config has:
+
+```yaml
+triggers:
+  /test:
+    depends-on:
+      - /build
+    workflows:
+      - unit-tests.yaml
+```
+
+A later config can replace `/build` with two dependencies:
+
+```yaml
+replace-depends-on:
+  /build:
+    - /build-linux
+    - /build-macos
+```
+
+After merging, `/test` depends on `/build-linux` and `/build-macos`. The replacement trigger phrases must be defined in the merged config. If the later config also defines `/test`, that trigger's own `depends-on` list takes precedence.
+
 ### ignoring paths
 You can ignore paths in the repository by using `paths-ignore` and `paths-ignore-regex` in the workflow configuration. This allows you to avoid triggering workflows for changes that are not relevant to the workflow.
 You can also use `global-ignore-paths` to ignore paths for all workflows in the repository. This is useful for ignoring paths that are not relevant to any workflow, such as renovate config files.

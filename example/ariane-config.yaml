@@ -1,10 +1,40 @@
 allowed-teams:
   - organization-members
 
+feedback:
+  reactions: true
+  report-all-workflows: true
+  verbose: true
+  workflows-report: true
+
 global-ignore-paths:
-  - "renovate.json5" # if only this file is changed, no workflows will be triggered
+  - renovate.json5 # if only this file is changed, no workflows will be triggered
+
+rerun:
+  exclude-workflows:
+    - flaky-test.yaml
+  max-retries: 3
+  workflows:
+    - conformance-e2e.yaml
+    - integration-test.yaml
+
+stages-config:
+  label: auto-cicd
+  stages:
+    - command: /test
+      workflows:
+        - image-build-releases-ci.yaml
+        - tests-smoke.yaml
 
 triggers:
+  /default: # special trigger that runs when new PR is opened
+    workflows:
+      - this-will-run-on-every-open-pr.yaml
+  /dependent-on-default:
+    depends-on:
+      - /default
+    workflows:
+      - dependent.yaml
   /test:
     workflows:
       - foo.yaml
@@ -12,49 +42,20 @@ triggers:
   /test-something-else:
     workflows:
       - baz.yaml
-  /default: #special trigger that runs when new PR is opened
-    workflows:
-      - this-will-run-on-every-open-pr.yaml
-  /dependent-on-default:
-    workflows:
-      - dependent.yaml
-    depends-on:
-      - /default
+
 workflows:
+  bar.yaml:
+    paths-ignore-regex: baz # every `baz` file will be ignored even if it matches `test`
+    paths-regex: test
   foo.yaml:
     paths-ignore-regex: (bar|baz)/
-  bar.yaml:
-    paths-regex: test
-    paths-ignore-regex: baz # every `baz` file will be ignored even if it matches `test`
+  ignore-list.yaml: # these are matched using doublestar.PathMatch, so they can contain wildcards.
+    paths-ignore: #`!` negates the match which allows to ignore whole directories but keep some files.
+      - trolo/*
+      - "!trolo/keep-me"
+      - bar*
+      - "**/*.md" # ignore all markdown files
   multiline.yaml:
     paths-ignore-regex: "baz|\
-     ignore-me-too|\
-     ignore-me-three"
-  ignore-list.yaml: #these are matched using doublestar.PathMatch, so they can contain wildcards.
-    paths-ignore: #`!` negates the match which allows to ignore whole directories but keep some files.
-      - "trolo/*"
-      - "!trolo/keep-me"
-      - "bar*"
-      - "**/*.md" #ignore all markdown files
-
-feedback:
-  verbose: true
-  reactions: true
-  workflows-report: true
-  report-all-workflows: true
-
-stages-config:
-  label: auto-cicd
-  stages:
-    - workflows:
-        - image-build-releases-ci.yaml
-        - tests-smoke.yaml
-      command: /test
-
-rerun:
-  max-retries: 3
-  workflows:
-    - conformance-e2e.yaml
-    - integration-test.yaml
-  exclude-workflows:
-    - flaky-test.yaml
+      ignore-me-too|\
+      ignore-me-three"
