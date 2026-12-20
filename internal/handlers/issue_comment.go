@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"strings"
 	"time"
 
@@ -18,6 +19,8 @@ import (
 	"github.com/palantir/go-githubapp/githubapp"
 	"github.com/rs/zerolog"
 )
+
+var errPullRequestHeadMismatch = errors.New("pull request head does not match the synchronize event")
 
 var configGetArianeConfigFromRepository = config.GetArianeConfigFromRepository
 
@@ -107,7 +110,7 @@ func (h *PRCommentHandler) Handle(ctx context.Context, eventType, deliveryID str
 	}
 
 	// Get PR metadata and validate PR author permissions
-	pr, err := getPullRequest(ctx, client, repositoryOwner, repositoryName, prNumber, logger, h.MaxRetryAttempts)
+	pr, err := getPullRequest(ctx, client, repositoryOwner, repositoryName, prNumber, logger, h.MaxRetryAttempts, "")
 	if err != nil {
 		comment := fmt.Sprintf("Failed to retrieve pull request: %v", err)
 		logger.Error().Err(err).Msg(comment)
@@ -201,25 +204,56 @@ func (h *PRCommentHandler) Handle(ctx context.Context, eventType, deliveryID str
 	return nil
 }
 
-// getPullRequest returns a PR object to retrieve a pull request metadata
-func getPullRequest(ctx context.Context, client *github.Client, owner, repo string, prNumber int, logger zerolog.Logger, maxRetryAttempts int) (*github.PullRequest, error) {
+func fetchPullRequest(ctx context.Context, client *github.Client, owner, repo string, prNumber int, bypassCache bool) (*github.PullRequest, error) {
+	if !bypassCache {
+		pr, _, err := client.PullRequests.Get(ctx, owner, repo, prNumber)
+		return pr, err
+	}
+
+	path := fmt.Sprintf("repos/%s/%s/pulls/%d", owner, repo, prNumber)
+	req, err := client.NewRequest(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, err
+	}
+	// Fetch every synchronize attempt from GitHub and keep unverified heads
+	// out of the cache shared with issue comments.
+	req.Header.Set("Cache-Control", "no-cache, no-store")
+
+	var pr *github.PullRequest
+	if _, err := client.Do(req, &pr); err != nil {
+		return nil, err
+	}
+	return pr, nil
+}
+
+// getPullRequest retrieves an open pull request and retries until any expected head is visible.
+func getPullRequest(ctx context.Context, client *github.Client, owner, repo string, prNumber int, logger zerolog.Logger, maxRetryAttempts int, expectedHeadSHA string) (*github.PullRequest, error) {
 	var pr *github.PullRequest
 	var err error
 
 	for attempt := 0; attempt <= maxRetryAttempts; attempt++ {
-		pr, _, err = client.PullRequests.Get(ctx, owner, repo, prNumber)
+		pr, err = fetchPullRequest(ctx, client, owner, repo, prNumber, expectedHeadSHA != "")
+		if err == nil && pr.GetState() == "open" && expectedHeadSHA != "" && pr.GetHead().GetSHA() != expectedHeadSHA {
+			err = fmt.Errorf("%w: expected %s, got %s", errPullRequestHeadMismatch, expectedHeadSHA, pr.GetHead().GetSHA())
+		}
 		if err == nil {
 			break
 		}
 
 		if attempt < maxRetryAttempts {
-			backoffDuration := time.Duration(math.Pow(2, float64(attempt-1))) * time.Second
+			backoffDuration := time.Duration(math.Pow(2, float64(attempt-1)) * float64(time.Second))
 			logger.Warn().Err(err).Msgf("Failed to retrieve pull request on attempt %d, retrying in %v", attempt, backoffDuration)
-			time.Sleep(backoffDuration)
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(backoffDuration):
+			}
 			continue
 		}
 
-		logger.Error().Err(err).Msgf("Failed to retrieve pull request after %d attempts", attempt)
+		if !errors.Is(err, errPullRequestHeadMismatch) {
+			logger.Error().Err(err).Msgf("Failed to retrieve pull request after %d attempts", attempt)
+		}
 		return nil, err
 	}
 
