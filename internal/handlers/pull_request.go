@@ -6,6 +6,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -108,8 +109,21 @@ func (p *PullRequestHandler) Handle(ctx context.Context, eventType, deliveryID s
 
 	commenter := NewGithubCommenter(client, repositoryOwner, repositoryName, logger)
 
+	// The REST API can still return the previous head when a synchronize event arrives.
+	var expectedHeadSHA string
+	if event.GetAction() == "synchronize" {
+		expectedHeadSHA = event.GetAfter()
+		if expectedHeadSHA == "" {
+			expectedHeadSHA = event.GetPullRequest().GetHead().GetSHA()
+		}
+	}
+
 	// Get PR metadata and validate PR author permissions
-	pr, err := getPullRequest(ctx, client, repositoryOwner, repositoryName, prNumber, logger, p.MaxRetryAttempts)
+	pr, err := getPullRequest(ctx, client, repositoryOwner, repositoryName, prNumber, logger, p.MaxRetryAttempts, expectedHeadSHA)
+	if errors.Is(err, errPullRequestHeadMismatch) {
+		logger.Warn().Err(err).Msg("Skipping PR update because the fetched head did not match the webhook")
+		return nil
+	}
 	if err != nil {
 		comment := fmt.Sprintf("Failed to retrieve pull request: %v", err)
 		logger.Error().Err(err).Msg(comment)
